@@ -226,14 +226,6 @@ impl NetworkInstanceManager {
             .map(|instance| instance.value().get_network_config_source())
     }
 
-    /// 供 FFI 等外部入口在运行时操作某个实例（例如动态添加端口转发）。
-    pub fn get_instance(
-        &self,
-        instance_id: &uuid::Uuid,
-    ) -> Option<std::sync::Arc<NetworkInstance>> {
-        self.instance_map.get(instance_id).map(|v| v.value().clone())
-    }
-
     pub fn get_instance_service(
         &self,
         instance_id: &uuid::Uuid,
