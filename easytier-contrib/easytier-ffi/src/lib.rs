@@ -5,8 +5,9 @@ use easytier::{
     common::config::{ConfigFileControl, ConfigLoader as _, TomlConfigLoader},
     instance_manager::NetworkInstanceManager,
     proto::{
-        api::config::{ConfigPatchAction, PortForwardPatch},
+        api::config::{ConfigPatchAction, InstanceConfigPatch, PatchConfigRequest, PortForwardPatch},
         common::{PortForwardConfigPb, SocketType},
+        rpc_types::controller::BaseController,
     },
 };
 
@@ -226,18 +227,25 @@ pub unsafe extern "C" fn set_port_forward(
         set_error_msg("instance not found");
         return -1;
     };
-    let Some(instance) = INSTANCE_MANAGER.get_instance(&instance_id) else {
+    let Some(service) = INSTANCE_MANAGER.get_instance_service(&instance_id) else {
         set_error_msg("instance is not running");
         return -1;
     };
 
-    let patch = PortForwardPatch {
-        action: ConfigPatchAction::Add as i32,
-        cfg: Some(PortForwardConfigPb {
-            bind_addr: Some(bind_addr.into()),
-            dst_addr: Some(dst_addr.into()),
-            socket_type,
-        }),
+    let patch = InstanceConfigPatch {
+        port_forwards: vec![PortForwardPatch {
+            action: ConfigPatchAction::Add as i32,
+            cfg: Some(PortForwardConfigPb {
+                bind_addr: Some(bind_addr.into()),
+                dst_addr: Some(dst_addr.into()),
+                socket_type,
+            }),
+        }],
+        ..Default::default()
+    };
+    let request = PatchConfigRequest {
+        patch: Some(patch),
+        instance: None,
     };
 
     let runtime = match tokio::runtime::Runtime::new() {
@@ -248,7 +256,11 @@ pub unsafe extern "C" fn set_port_forward(
         }
     };
 
-    match runtime.block_on(instance.patch_port_forwards(vec![patch])) {
+    match runtime.block_on(
+        service
+            .get_config_service()
+            .patch_config(BaseController::default(), request),
+    ) {
         Ok(_) => 0,
         Err(e) => {
             set_error_msg(&format!("failed to set port forward: {e}"));
