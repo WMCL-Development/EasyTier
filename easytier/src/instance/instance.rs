@@ -401,7 +401,7 @@ impl InstanceConfigPatcher {
         }
     }
 
-    async fn patch_port_forwards(
+    pub async fn patch_port_forwards(
         &self,
         port_forwards: Vec<PortForwardPatch>,
     ) -> Result<(), anyhow::Error> {

@@ -4,6 +4,10 @@ use dashmap::DashMap;
 use easytier::{
     common::config::{ConfigFileControl, ConfigLoader as _, TomlConfigLoader},
     instance_manager::NetworkInstanceManager,
+    proto::{
+        api::config::{ConfigPatchAction, PortForwardPatch},
+        common::{PortForwardConfigPb, SocketType},
+    },
 };
 
 static INSTANCE_NAME_ID_MAP: once_cell::sync::Lazy<DashMap<String, uuid::Uuid>> =
@@ -184,6 +188,73 @@ pub unsafe extern "C" fn retain_network_instance(
     INSTANCE_NAME_ID_MAP.retain(|k, _| inst_names.contains(k));
 
     0
+}
+
+
+/// # Safety
+/// 给运行中的实例动态添加一条端口转发规则。
+/// proto: "tcp" | "udp"；bind / dst 形如 "127.0.0.1:25565"。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn set_port_forward(
+    inst_name: *const std::ffi::c_char,
+    proto: *const std::ffi::c_char,
+    bind: *const std::ffi::c_char,
+    dst: *const std::ffi::c_char,
+) -> std::ffi::c_int {
+    let read = |p: *const std::ffi::c_char| unsafe {
+        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+    };
+    let inst_name = read(inst_name);
+    let proto = read(proto);
+    let bind = read(bind);
+    let dst = read(dst);
+
+    let Ok(bind_addr) = bind.parse::<std::net::SocketAddr>() else {
+        set_error_msg("invalid bind address");
+        return -1;
+    };
+    let Ok(dst_addr) = dst.parse::<std::net::SocketAddr>() else {
+        set_error_msg("invalid destination address");
+        return -1;
+    };
+    let socket_type = match proto.to_ascii_lowercase().as_str() {
+        "udp" => SocketType::Udp as i32,
+        _ => SocketType::Tcp as i32,
+    };
+
+    let Some(instance_id) = INSTANCE_NAME_ID_MAP.get(&inst_name).map(|v| *v.value()) else {
+        set_error_msg("instance not found");
+        return -1;
+    };
+    let Some(instance) = INSTANCE_MANAGER.get_instance(&instance_id) else {
+        set_error_msg("instance is not running");
+        return -1;
+    };
+
+    let patch = PortForwardPatch {
+        action: ConfigPatchAction::Add as i32,
+        cfg: Some(PortForwardConfigPb {
+            bind_addr: Some(bind_addr.into()),
+            dst_addr: Some(dst_addr.into()),
+            socket_type,
+        }),
+    };
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            set_error_msg(&format!("failed to create runtime: {e}"));
+            return -1;
+        }
+    };
+
+    match runtime.block_on(instance.patch_port_forwards(vec![patch])) {
+        Ok(_) => 0,
+        Err(e) => {
+            set_error_msg(&format!("failed to set port forward: {e}"));
+            -1
+        }
+    }
 }
 
 /// # Safety
